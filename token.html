@@ -32,7 +32,7 @@
 </style>
 <div class="wrap">
   <h1>後端 token 產生器</h1>
-  <p class="sub">輸入協作台密碼，算出要填進 Apps Script 的 token。</p>
+  <p class="sub">輸入協作台密碼，算出後端要存的值（只存雜湊，不存 token 本身）。</p>
 
   <label for="pw">協作台密碼</label>
   <input id="pw" type="password" autocomplete="current-password" placeholder="密碼">
@@ -40,7 +40,7 @@
   <div class="err" id="err"></div>
 
   <div id="out">
-    <label>把下面整串複製，填進 Apps Script 指令碼屬性 <strong>TENOX_TOKEN</strong></label>
+    <label>把下面整串（含開頭的 sha256:）複製，填進後端指令碼屬性 <strong>TENOX_TOKEN</strong></label>
     <code id="tok"></code>
     <button id="cp">複製</button>
   </div>
@@ -61,13 +61,18 @@ async function deriveToken(pw){
     {name:'PBKDF2',salt:enc.encode('tenox-backend-v1'),iterations:600000,hash:'SHA-256'},km,256);
   return btoa(String.fromCharCode(...new Uint8Array(bits)));
 }
+/* 後端只存 token 的 SHA-256 雜湊（2026-12-29 起），不存 token 本身 */
+async function storedValue(tok){
+  const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(tok));
+  return 'sha256:'+[...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
 const $=s=>document.querySelector(s);
 $('#go').onclick=async()=>{
   const pw=$('#pw').value.trim();
   if(!pw){ $('#err').textContent='請先輸入密碼'; return; }
   $('#err').textContent=''; $('#go').disabled=true; $('#go').textContent='運算中⋯';
   try{
-    $('#tok').textContent=await deriveToken(pw);
+    $('#tok').textContent=await storedValue(await deriveToken(pw));
     $('#out').style.display='block';
   }catch(e){ $('#err').textContent='產生失敗：'+e.message; }
   $('#go').disabled=false; $('#go').textContent='產生';

@@ -13,25 +13,28 @@
  *   改成「僅限 Google 帳號」會讓瀏覽器 fetch 被導向登入頁而觸發 CORS 失敗，
  *   這就是原本程式碼要寫 redirect:'follow' 的原因。
  *
- * 設定 token（不要寫在程式碼裡）：
- *   Apps Script 編輯器 → 專案設定 → 指令碼屬性 → 新增
- *   屬性名稱 TENOX_TOKEN，值為一組長隨機字串。
- *   產生方式（本機終端機擇一）：
- *     openssl rand -base64 32
- *     python -c "import secrets;print(secrets.token_urlsafe(32))"
+ * token 不寫在程式碼裡：指令碼屬性 TENOX_TOKEN 只存「sha256:雜湊」，
+ *   不存 token 本身（2026-12-29 起）。存的不是這個格式就一律拒絕。
  */
 
 var TOKEN_PROP = 'TENOX_TOKEN';
+
+function sha256hex_(s) {
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8);
+  return b.map(function (x) { return ('0' + ((x + 256) % 256).toString(16)).slice(-2); }).join('');
+}
 
 /** 常數時間比對，避免以回應時間逐字元試探 */
 function tokenOk_(given) {
   var want = PropertiesService.getScriptProperties().getProperty(TOKEN_PROP);
   if (!want) return false;              // 未設定 token 一律拒絕，不要退回放行
-  if (typeof given !== 'string') return false;
-  if (given.length !== want.length) return false;
+  if (want.indexOf('sha256:') !== 0) return false;   // 只認雜湊；舊的明文 token 一律不放行
+  if (typeof given !== 'string' || !given) return false;
+  var h = 'sha256:' + sha256hex_(given);
+  if (h.length !== want.length) return false;
   var diff = 0;
   for (var i = 0; i < want.length; i++) {
-    diff |= given.charCodeAt(i) ^ want.charCodeAt(i);
+    diff |= h.charCodeAt(i) ^ want.charCodeAt(i);
   }
   return diff === 0;
 }

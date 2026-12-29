@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<meta name="build" content="20261112-2219">
+<meta name="build" content="20261229-0940">
 <title>十牛圖修行指南　編輯協作台</title>
 <style>
 :root{
@@ -233,7 +233,7 @@ footer{border-top:1px solid var(--line);color:var(--ink2);font-size:13px;padding
 </div>
 
 <script src="config.js"></script>
-<script src="payload.enc.js?v=20261112-2219"></script>
+<script src="payload.enc.js?v=20261229-0940"></script>
 <script>
 const CN='一二三四五六七八九十'.split('');
 let P=null, WHO='', STATE={}, API='', TOKEN='', SYNCOK=null, SEEDADD=0;
@@ -291,7 +291,7 @@ async function pull(){
        /* 絕對不要用後端的資料「取代」本機。
           舊版寫 STATE=j.data||{} 再 save()，後端是空的時候，
           每開一次協作台就把本機裁示清空並寫回 localStorage。
-          2026-10-06 使用者在 venjianhui 那台的 212 項裁示就是這樣消失的。
+          2026-10-06 就有一台電腦的裁示這樣消失過。
           寧可不同步，也不要毀掉本機資料。 */
        if(nR===0 && nL>0){
          SYNCOK=false; note(`裁示只存這台電腦（${nL} 項）`); render(); return;
