@@ -78,15 +78,18 @@ function doPost(e) {
 }
 
 /** 十牛圖修行指南　編輯協作台　後端
- *  資料存在同一份試算表的「裁示」分頁。只存 id／判定／註記／決定者／時間，不存內文。 */
+ *  資料存在同一份試算表的「裁示」分頁。只存 id／判定／註記／決定者／時間，
+ *  以及架構審核的「新章標題 t」「搬到第幾冊 mv」（2026-12-31 加；之前這兩項只存在本機）。不存內文。 */
 const SHEET = '裁示';
-const HEAD = ['id', 'v', 'note', 'who', 'at'];
+const HEAD = ['id', 'v', 'note', 'who', 'at', 't', 'mv'];
 
 function sheet_() {
   const ss = SpreadsheetApp.getActive();
   let sh = ss.getSheetByName(SHEET);
   if (!sh) { sh = ss.insertSheet(SHEET); sh.appendRow(HEAD); }
   if (sh.getLastRow() === 0) sh.appendRow(HEAD);
+  // 舊表頭只有 5 欄：補上新欄名，既有資料不動
+  else if (sh.getLastColumn() < HEAD.length) sh.getRange(1, 1, 1, HEAD.length).setValues([HEAD]);
   return sh;
 }
 
@@ -95,6 +98,25 @@ function out_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+/** 文字一律當文字存：開頭是 = + - @ 的會被試算表當成公式，前面補一個 ' 讓它保持原字 */
+function txt_(x) {
+  x = String(x == null ? '' : x);
+  return /^[=+\-@]/.test(x) ? "'" + x : x;
+}
+/** 讀回時把上面補的 ' 拿掉（試算表有時會把 ' 當成字的一部分存起來） */
+function untxt_(x) {
+  x = String(x == null ? '' : x);
+  return /^'[=+\-@]/.test(x) ? x.slice(1) : x;
+}
+/** 時間轉成毫秒：試算表可能把 ISO 字串自動變成日期，兩種都要認 */
+function ms_(a) {
+  if (a instanceof Date) return a.getTime();
+  const t = Date.parse(String(a || ''));
+  return isNaN(t) ? 0 : t;
+}
+/** 文字欄（id／判定／註記／裁示人／新標題）設成純文字，「1/2」才不會被變成日期 */
+const TEXTCOLS = [1, 2, 3, 4, 6];
+
 function doGet_(e) {
   const sh = sheet_();
   const n = sh.getLastRow();
@@ -102,7 +124,7 @@ function doGet_(e) {
   if (n > 1) {
     sh.getRange(2, 1, n - 1, HEAD.length).getValues().forEach(function (r) {
       if (!r[0]) return;
-      data[r[0]] = { v: r[1], note: r[2], who: r[3], at: r[4] };
+      data[r[0]] = { v: r[1], note: untxt_(r[2]), who: untxt_(r[3]), at: r[4], t: untxt_(r[5]), mv: Number(r[6]) || 0 };
     });
   }
   return out_({ ok: true, data: data, count: Object.keys(data).length });
@@ -118,15 +140,22 @@ function doPost_(e) {
     try {
       const sh = sheet_();
       const n = sh.getLastRow();
-      const rec = [b.id, b.v || '', b.note || '', b.who || '未具名', b.at || new Date().toISOString()];
-      let row = 0;
+      const rec = [b.id, b.v || '', txt_(b.note), txt_(b.who) || '未具名', b.at || new Date().toISOString(),
+                   txt_(b.t), Number(b.mv) || ''];
+      let row = 0, oldAt = 0;
       if (n > 1) {
-        const ids = sh.getRange(2, 1, n - 1, 1).getValues();
-        for (let i = 0; i < ids.length; i++) if (ids[i][0] === b.id) { row = i + 2; break; }
+        const ids = sh.getRange(2, 1, n - 1, 5).getValues();
+        for (let i = 0; i < ids.length; i++) if (ids[i][0] === b.id) { row = i + 2; oldAt = ms_(ids[i][4]); break; }
       }
       if (b.action === 'del') { if (row) sh.deleteRow(row); }
-      else if (row) sh.getRange(row, 1, 1, HEAD.length).setValues([rec]);
-      else sh.appendRow(rec);
+      else {
+        // 比雲端現有的還舊的裁示不寫（例如另一台離線時按的、晚到的請求），回 stale 讓前端重新讀取
+        if (row && oldAt && ms_(rec[4]) && ms_(rec[4]) < oldAt) return out_({ ok: true, stale: true });
+        const r = row || n + 1;
+        TEXTCOLS.forEach(function (c) { sh.getRange(r, c).setNumberFormat('@'); });
+        sh.getRange(r, 1, 1, HEAD.length).setValues([rec]);
+      }
+      SpreadsheetApp.flush();   // 放鎖之前確定寫進去，下一個請求才讀得到
     } finally { lock.releaseLock(); }
     return out_({ ok: true });
   } catch (err) {
