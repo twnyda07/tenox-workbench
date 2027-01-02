@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<meta name="build" content="20261231-2037">
+<meta name="build" content="20270102-2236">
 <title>十牛圖修行指南　編輯協作台</title>
 <style>
 :root{
@@ -193,6 +193,18 @@ footer{border-top:1px solid var(--line);color:var(--ink2);font-size:13px;padding
 .siteinfo a{color:var(--accent); text-decoration:underline; text-underline-offset:3px; display:inline-block; padding:6px 0; margin:-6px 0;}
 @media(max-width:420px){ .siteinfo dl{grid-template-columns:1fr; gap:0;} .siteinfo dd{margin-bottom:6px;} }
 .gate .siteinfo{margin-top:22px; padding:12px 14px; font-size:15px; line-height:1.75}
+@media(max-width:860px){
+  .tracechip,.siteinfo a{min-height:44px;display:flex;align-items:center}
+  /* 摺疊的「N 節」保留展開三角（display:flex 會讓三角消失），用上下留白撐到 44px */
+  summary{display:list-item;min-height:44px;padding:10px 0}
+  .filters input,.filters select{font-size:16px;min-height:44px}
+  /* 表格在框裡左右捲；每格至少 5 個字寬，不會被擠成一兩個字一行 */
+  .md table,.card table{display:block;overflow-x:auto}
+  .md td,.md th,.card td,.card th{min-width:5em;overflow-wrap:normal}
+  .card th.w{min-width:12em}   /* 長文字欄（事例、理由）再寬一點，列才不會拉得很長 */
+  .cols>div{min-width:0;overflow-wrap:anywhere}
+  .cols{grid-template-columns:minmax(0,1fr)}
+}
 </style>
 </head>
 <body>
@@ -226,7 +238,7 @@ footer{border-top:1px solid var(--line);color:var(--ink2);font-size:13px;padding
     <!-- 「舊裁示 212」分頁鈕 2026-12-31 拿掉（寺方：以免誤用，要手動匯出匯入）。資料與 vTodo 程式保留，要查舊紀錄時把這行加回來即可：
     <button data-v="todo" class="dim">舊裁示 212</button> -->
   </nav>
-  <input id="who" placeholder="你的名字（裁示會署名）"><span id="whook"></span>
+  <input id="who" maxlength="30" placeholder="你的名字（裁示會署名）"><span id="whook"></span>
   <span id="sync">—</span>
 </div></header>
 <main><div class="wrap" id="view"></div></main>
@@ -245,13 +257,33 @@ footer{border-top:1px solid var(--line);color:var(--ink2);font-size:13px;padding
 </div>
 
 <script src="config.js"></script>
-<script src="payload.enc.js?v=20261231-2037"></script>
+<script src="payload.enc.js?v=20270102-2236"></script>
 <script>
 const CN='一二三四五六七八九十'.split('');
 let P=null, WHO='', STATE={}, API='', TOKEN='', SYNCOK=null, SEEDADD=0;
 /* DRAFT：還沒按存的輸入（新標題／搬冊／理由），重繪畫面時不會不見（2026-12-31）。
    PEND：上傳失敗、還要補傳的 id，存在本機，下次開啟或讀取雲端時自動補傳。 */
-let DRAFT={}, PEND=new Set();
+let DRAFT={}, PEND=new Set(), OFFSET=0, BULK=false;
+/* CLOUD：每一筆「雲端確認過」的時間 {id: at}，只在讀到雲端、或上傳成功時更新（2027-01-02）。
+   送出時拿它當比對基準 base：別人在這個時間之後改過，後端就先不寫、請我看過再按。
+   不能拿本機上一筆的時間當基準——本機那筆可能根本還沒上傳成功（連點兩下、離線連按）。 */
+let CLOUD={};
+/* TYPED：按下裁示時，使用者親手打的字（新標題／搬冊／理由），存本機（2027-01-02 第三輪）。
+   上傳成功才清掉；撞到別人的裁示時放回框裡——連點兩下、離線按、重開頁面都不會不見。 */
+let TYPED={};
+/* BASE：每一筆待傳的裁示，按下去那一刻畫面是根據哪個雲端時間畫的（存本機）。
+   補傳時拿它判斷「別人是在我看過之後才改的嗎」，不靠本機時鐘（時鐘快慢都不影響）。 */
+let BASE={};
+const keepTyped=k=>{ if(!TYPED[k]) return false; DRAFT[k]=Object.assign({},DRAFT[k]||{},TYPED[k]); delete TYPED[k]; return true; };
+/* 按住按鈕（滑鼠或手指還沒放開）時不重畫，否則按鈕被換掉，這一下就沒送出 */
+let HOLD=false;
+/* 本機紀錄不存 base／bulk（送出時才加）；舊版存進去的也在這裡剝掉 */
+const strip=r=>{ const o=Object.assign({},r); delete o.base; delete o.bulk; return o; };
+const loadState=txt=>{ const o=JSON.parse(txt||'{}'); Object.keys(o).forEach(k=>{ o[k]=strip(o[k]); }); return o; };
+/* 舊 iPhone（iOS 16 以前）沒有 AbortSignal.timeout，沒有就不設逾時，不能讓整個上傳壞掉 */
+const TO=()=>(window.AbortSignal&&AbortSignal.timeout)?AbortSignal.timeout(20000):undefined;
+const nowISO=()=>new Date(Date.now()+OFFSET).toISOString();
+const cleanName=s=>s.replace(/[\u200B-\u200D\u2060\uFEFF]/g,'').trim().slice(0,30);
 const $=s=>document.querySelector(s), el=(t,c,h)=>{const e=document.createElement(t);
   if(c)e.className=c; if(h!=null)e.innerHTML=h; return e;};
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -298,10 +330,11 @@ async function pull(){
   if(!API) return;
   try{ const r=await fetch(API,{method:'POST',redirect:'follow',
          headers:{'Content-Type':'text/plain;charset=utf-8'},
-         body:JSON.stringify({action:'list',token:TOKEN})});
+         body:JSON.stringify({action:'list',token:TOKEN}),signal:TO()});
        const j=await r.json();
-       if(!j.ok){ SYNCOK=null; note('雲端讀取待修，裁示仍會上傳'); render(); return; }
+       if(!j.ok){ SYNCOK=null; note('雲端讀取待修，裁示仍會上傳'); paint(); return; }
 
+       if(j.now) setOff(j.now);
        const remote=j.data||{}, nR=Object.keys(remote).length, nL=Object.keys(STATE).length;
        /* 絕對不要用後端的資料「取代」本機。
           舊版寫 STATE=j.data||{} 再 save()，後端是空的時候，
@@ -309,35 +342,56 @@ async function pull(){
           2026-10-06 就有一台電腦的裁示這樣消失過。
           寧可不同步，也不要毀掉本機資料。 */
        if(nR===0 && nL>0){
-         SYNCOK=false; note(`裁示只存這台電腦（${nL} 項）`); render(); return;
+         CLOUD={}; SYNCOK=false; note(`裁示只存這台電腦（${nL} 項）`); save(); paint(); if(PEND.size) resend([...PEND]); return;
        }
        /* 逐筆比時間，不是整筆蓋過去（2026-12-31 改）：
           本機比雲端新（上傳失敗、或另一台還沒傳到）就留本機並補傳；
           雲端缺新標題／搬冊而本機有（舊後端沒存這兩欄）也留本機並補傳。 */
-       const ms=a=>{ const t=Date.parse(a); return isNaN(t)?0:t; }, redo=[];
+       const ms=a=>{ const t=Date.parse(a); return isNaN(t)?0:t; }, redo=[], lost=[];
+       const srvNow=Date.now()+OFFSET, seen=CLOUD; CLOUD={};
+       const who=r=>cleanName(String((r&&r.who)||''));
+       const differ=(a,b)=>a.v!==b.v||(a.t||'')!==(b.t||'')||(a.note||'')!==(b.note||'')||(+a.mv||0)!==(+b.mv||0);
        Object.keys(remote).forEach(k=>{
-         const L=STATE[k], Rm=remote[k];
+         let L=STATE[k]; const Rm=strip(remote[k]); CLOUD[k]=Rm.at;
          if(!L){ STATE[k]=Rm; return; }
-         const tl=ms(L.at), tr=ms(Rm.at);
+         let tl=ms(L.at); const tr=ms(Rm.at);
+         if(PEND.has(k)){
+           if(tl===tr&&!differ(L,Rm)){ STATE[k]=Rm; PEND.delete(k); return; }   // 其實已經上傳過了
+           const hasB=BASE[k]!==undefined, sb=hasB?ms(BASE[k]):0;
+           /* 這台時鐘不準時按的（比伺服器快超過 2 分鐘，或比按的時候畫面上那筆還早）：
+              時間改成伺服器現在，再照一般規則比（2027-01-02 第三輪：原本整筆丟掉） */
+           if(tl>srvNow+120000 || (sb && tl<sb)){ tl=srvNow; L=STATE[k]=Object.assign({},L,{at:new Date(srvNow).toISOString()}); }
+           /* 待傳的這筆，別人在我按的時候畫面上那筆之後又裁示了：用別人的，並且要明講。
+              舊版留下、不知道按的時候畫面是哪一筆的：照舊規則（比上次讀到的雲端、或比按的時間） */
+           if(who(Rm)!==who(L) && (hasB ? tr>sb : (tr>ms(seen[k]||'') || tr>tl))){ if(differ(L,Rm)) lost.push(k); keepTyped(k); STATE[k]=Rm; PEND.delete(k); return; }
+           if(who(Rm)===who(L) && tr>tl){ STATE[k]=Rm; PEND.delete(k); return; }   // 同一人在別台後來又按了
+           CLOUD[k]=hasB?BASE[k]:(seen[k]||'');   // 補傳時的比對基準＝我按的時候看到的那筆，不是剛讀到、還沒給人看過的這筆
+           redo.push(k); return;
+         }
+         /* 本機時間比伺服器快超過 2 分鐘（時鐘曾設錯，例如 2099 年）、又不是待傳：這筆不算數，改用雲端 */
+         if(tl>srvNow+120000){ STATE[k]=Rm; return; }
          if(tl>tr+1000){ redo.push(k); return; }
          if(Math.abs(tl-tr)<=1000 && ((L.t&&!Rm.t)||(L.mv&&!Rm.mv))){ redo.push(k); return; }
-         STATE[k]=Rm; PEND.delete(k);
+         STATE[k]=Rm;
        });
-       /* 只在本機、雲端沒有的架構審核／10 件事：補傳 */
-       Object.keys(STATE).forEach(k=>{ if(!(k in remote) && /^(ac|dz)/.test(k) && STATE[k].who) redo.push(k); });
-       PEND.forEach(k=>{ if(STATE[k] && !redo.includes(k)) redo.push(k); });
-       SYNCOK=true; save(); note('已同步'); render();
-       if(redo.length) resend(redo); }
-  catch(e){ SYNCOK=null; note('雲端讀取待修，裁示仍會上傳'); render(); }
+       /* 只在本機、雲端沒有的架構審核／10 件事：補傳（時間不合理的先改成現在） */
+       Object.keys(STATE).forEach(k=>{ if(k in remote) return;
+         if(ms(STATE[k].at)>srvNow+120000) STATE[k]=Object.assign({},STATE[k],{at:new Date(srvNow).toISOString()});
+         if(/^(ac|dz)/.test(k) && STATE[k].who) redo.push(k); });
+       PEND.forEach(k=>{ if(STATE[k] && !(k in remote) && !redo.includes(k)) redo.push(k); });
+       SYNCOK=true; save(); note(lost.length?`有 ${lost.length} 項改用別人較新的裁示`:'已同步'); paint();
+       if(redo.length) resend(redo,lost); else tellLost(lost); }
+  catch(e){ SYNCOK=null; note('雲端讀取待修，裁示仍會上傳'); paint(); }
 }
 /* 架構審核（ac）與先決定的事（dz）一定要署名，否則雲端看不出是誰裁示的 */
-function needWho(id){
-  if(WHO || !/^(ac|dz)/.test(id)) return false;
+function needWho(id,sig){
+  if((sig===undefined?WHO:sig) || !/^(ac|dz)/.test(id)) return false;
   alert('請先在最上面「你的名字」欄填上名字，再按裁示。');
   const w=$('#who'); w.scrollIntoView({block:'center'}); w.focus(); return true;
 }
 /* 取消裁示＝存一筆 v:'x'（已取消），雲端也會記到，別台打開時才會跟著取消。
    直接刪掉本機紀錄的話，下次從雲端讀回來它又會出現（2026-12-31 改）。 */
+const nm=id=>{ const m=/^ac(\d+)-(\d+)$/.exec(id); if(m) return '第'+m[1]+'冊第'+m[2]+'章'; const z=/^dz(\d+)$/.exec(id); return z?'先決定的第'+z[1]+'件事':id; };
 const R=id=>{ const r=STATE[id]; return r&&r.v&&r.v!=='x'?r:null; };
 /* 裁示時間用台灣時間顯示（原本直接切 ISO 字串，顯示的是格林威治時間，差 8 小時） */
 const fmtAt=a=>{ const d=new Date(a); if(isNaN(d)) return String(a||'').slice(0,16).replace('T',' ');
@@ -345,47 +399,121 @@ const fmtAt=a=>{ const d=new Date(a); if(isNaN(d)) return String(a||'').slice(0,
   return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
 /* 手機上側欄在內容上面：點了冊名要直接跳到內容，不是回到頁首又看到側欄 */
 const goBody=()=>{ if(innerWidth<=860){ const b=document.querySelector('.cols>div:last-child'); if(b){ b.scrollIntoView(); return; } } window.scrollTo(0,0); };
-async function push(id,rec,quiet){
-  if(needWho(id)) return false;
-  STATE[id]=rec; delete DRAFT[id]; PEND.add(id); save(); if(!quiet) render();
+/* opt.base：畫面上這一章是根據哪個「雲端確認過的時間」畫的（沒給就用 CLOUD）；opt.bulk：整冊通過 */
+const what=id=>/^ac/.test(id)?'這一章':/^dz/.test(id)?'這一件':'這一項';
+async function push(id,rec,quiet,opt){
+  if(needWho(id,rec.who)) return false;
+  opt=opt||{}; rec=strip(rec); const typed=DRAFT[id];
+  /* 親手打過的欄位記進 TYPED（存的是實際送出的值），上傳成功才清 */
+  if(typed){ const d=Object.assign({},TYPED[id]||{}); ['t','mv','note'].forEach(f=>{ if(f in typed) d[f]=rec[f]; }); if(Object.keys(d).length) TYPED[id]=d; }
+  BASE[id]=opt.base!==undefined?opt.base:(CLOUD[id]||'');
+  STATE[id]=rec; delete DRAFT[id]; PEND.add(id); save(); if(!quiet) paint();
   if(!API){ note('本機已存（後端未設定）'); return false; }
   if(!quiet) note('儲存中⋯');
-  const ok=await send(id,rec);
-  if(!quiet){
-    if(ok) note('已上傳雲端 '+new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit'}));
-    else { note('上傳失敗，已存這台電腦，下次開啟會自動補傳'); render(); }
+  const ok=await send(id,rec,opt);
+  if(ok==='conflict'){
+    /* 撞到別人較新的裁示：打的字已在 send 裡放回框裡（DRAFT），不能不見 */
+    if(!quiet){ paint(); const c=STATE[id];
+      alert(what(id)+'剛剛'+(c&&c.who?'由「'+c.who+'」':'有別人')+'裁示過，畫面已換成最新的。\n'+
+        (DRAFT[id]?'你打的字還留在框裡；':'')+'如果還是要改，再按一次就會存。'); }
+  }
+  else if(!quiet){
+    if(ok==='old') return ok;   // 之後又按了別的，以後按的那一次為準
+    if(ok){ note('已上傳雲端 '+new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit'})); paint(); }   // 重畫，卡片的比對基準才跟著更新
+    else { note('上傳失敗，已存這台電腦，下次開啟會自動補傳'); paint(); }
   }
   return ok;
 }
 /* 真正送到雲端的那一步。push 的回應才是「有沒有真的上雲」的憑據。
-   回 stale＝雲端已有更新的裁示（別台後來按的），這筆不算失敗，重新讀一次雲端。 */
-async function send(id,rec){
+   回 conflict／stale＝雲端已有別人更新的裁示，這筆不寫，畫面換成雲端那筆。
+   只送固定幾個欄位，本機紀錄裡多出來的東西不會跟著送。 */
+async function send(id,rec,opt){
+  opt=opt||{};
+  const body={action:'set',id:id,token:TOKEN,v:rec.v,note:rec.note,who:rec.who,at:rec.at,t:rec.t,mv:rec.mv,
+              base:opt.base!==undefined?opt.base:(CLOUD[id]||'')};
+  if(opt.bulk) body.bulk=true;
   try{ const r=await fetch(API,{method:'POST',redirect:'follow',
         headers:{'Content-Type':'text/plain;charset=utf-8'},
-        body:JSON.stringify({action:'set',id:id,token:TOKEN,...rec})});
+        body:JSON.stringify(body),signal:TO()});
        const j=await r.json().catch(()=>({}));
-       if(j.ok){ SYNCOK=true; PEND.delete(id); save();
-         if(j.stale){ note('雲端有別人更新的裁示，已重新讀取'); pull(); }
-         return true; }
+       if(j.ok){ SYNCOK=true; if(j.now) setOff(j.now);   // 每次上傳都順便校正時鐘（讀取壞掉時也校得到）
+         const same=STATE[id]&&STATE[id].at===rec.at;
+         if(j.stale||j.conflict){
+           if(!same) return 'old';   // 這期間又按了別的，等那一次的回應
+           PEND.delete(id); delete BASE[id]; keepTyped(id);
+           if(j.cur&&j.cur.at){ STATE[id]=strip(j.cur); CLOUD[id]=j.cur.at; save(); }
+           else { delete STATE[id]; save(); await pull(); }   // 舊後端沒回雲端那筆：重讀
+           note('這一項有別人更新的裁示，已換成最新的'); return 'conflict'; }
+         CLOUD[id]=j.at||rec.at;
+         if(same){ PEND.delete(id); delete TYPED[id]; delete BASE[id]; if(j.at&&j.at!==rec.at) STATE[id]=Object.assign({},rec,{at:j.at}); }
+         save(); return true; }
   }catch(e){}
   SYNCOK=false; return false;
 }
-/* 一筆一筆依序補傳（一次全送會擠爆後端的排隊鎖） */
-async function resend(ids){
-  let bad=0;
-  for(const k of ids){ if(STATE[k] && !(await send(k,STATE[k]))) bad++; }
-  note(bad?`有 ${bad} 項還沒上傳成功，下次開啟會再補傳`:'已同步（補傳 '+ids.length+' 項）');
-  render();
+/* 待傳的項目最後改用了別人較新的裁示：只跳一次提示，列出是哪幾章 */
+function tellLost(ids){
+  if(!ids.length) return;
+  const kept=ids.filter(k=>DRAFT[k]).length;
+  alert('下面 '+ids.length+' 項，你沒連上網路時別人也裁示過，畫面已改用別人的裁示：\n'+
+    ids.map(nm).join('\n')+'\n'+(kept?'你打的字還留在那一章的框裡（'+kept+' 項）；':'')+'如果還是要改，請到那一章再按一次。');
 }
-const save=()=>{ localStorage.setItem('tenox_state',JSON.stringify(STATE));
-  localStorage.setItem('tenox_pend',JSON.stringify([...PEND])); };
+/* 一筆一筆依序補傳（一次全送會擠爆後端的排隊鎖） */
+async function resend(ids,lost){
+  let bad=0; const cf=(lost||[]).slice();
+  for(const k of ids){ if(!STATE[k]) continue; const ok=await send(k,STATE[k]); if(ok==='conflict') cf.push(k); else if(!ok) bad++; }
+  note(bad?`有 ${bad} 項還沒上傳成功，下次開啟會再補傳`:cf.length?`有 ${cf.length} 項改用別人較新的裁示`:'已同步（補傳 '+ids.length+' 項）');
+  paint();
+  /* 補傳時撞到別人較新的裁示：畫面已換成別人的，要明講，不能默默不見 */
+  tellLost(cf);
+}
+const save=()=>{ localStorage.setItem('tenox_state',JSON.stringify(STATE,(k,v)=>k==='base'||k==='bulk'?undefined:v));
+  localStorage.setItem('tenox_pend',JSON.stringify([...PEND]));
+  localStorage.setItem('tenox_cloud',JSON.stringify(CLOUD));
+  Object.keys(BASE).forEach(k=>{ if(!PEND.has(k)) delete BASE[k]; });   // 不在待傳的不用留
+  localStorage.setItem('tenox_typed',JSON.stringify(TYPED));
+  localStorage.setItem('tenox_base',JSON.stringify(BASE)); };
+/* 伺服器時間差存本機：下次開啟時雲端讀不到，也還用得上次校正的時間 */
+const setOff=now=>{ OFFSET=now-Date.now(); try{ localStorage.setItem('tenox_off',String(OFFSET)); }catch(e){} };
+/* 使用者正在畫面上的輸入框打字時先不重畫（重畫會讓游標跳掉、手機鍵盤收起、注音組字中的字消失），
+   資料照樣更新，等他離開輸入框再畫 */
+let LATER=false;
+const typing=()=>{ const a=document.activeElement; return !!a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&$('#view').contains(a); };
+function paint(){ if(typing()||HOLD){ LATER=true; return; } render(); }
+const later=()=>{ if(LATER) setTimeout(()=>{ if(LATER&&!typing()&&!HOLD) render(); },400); };
+$('#view').addEventListener('focusout',later);
+let HOLDT=0; addEventListener('pointerdown',()=>{ HOLD=true; clearTimeout(HOLDT); HOLDT=setTimeout(()=>{ HOLD=false; later(); },3000); },true);   // 放開的事件沒收到時 3 秒後自動恢復
+['pointerup','pointercancel'].forEach(t=>addEventListener(t,()=>{ HOLD=false; clearTimeout(HOLDT); later(); },true));
+/* 同一台開兩個分頁：另一頁存了就跟著更新，不互相蓋掉。整冊上傳進行中先不跟（結束後會重讀雲端） */
+addEventListener('storage',e=>{ if(!P) return;
+  try{
+    /* 整冊上傳進行中：不整包換掉，只併入另一頁較新的紀錄與待傳，否則下一次存檔會把另一頁剛按的蓋掉 */
+    if(BULK){
+      if(e.key==='tenox_state'&&e.newValue){ const o=loadState(e.newValue);
+        Object.keys(o).forEach(k=>{ if(!STATE[k]||Date.parse(o[k].at)>Date.parse(STATE[k].at)) STATE[k]=o[k]; }); }
+      if(e.key==='tenox_pend'&&e.newValue) JSON.parse(e.newValue).forEach(k=>PEND.add(k));
+      if(e.key==='tenox_typed'&&e.newValue) TYPED=Object.assign(JSON.parse(e.newValue),TYPED);
+      if(e.key==='tenox_base'&&e.newValue) BASE=Object.assign(JSON.parse(e.newValue),BASE);
+      return;
+    }
+    if(e.key==='tenox_state'&&e.newValue){ STATE=loadState(e.newValue); paint(); }
+    if(e.key==='tenox_pend'&&e.newValue) PEND=new Set(JSON.parse(e.newValue));
+    if(e.key==='tenox_cloud'&&e.newValue){ CLOUD=JSON.parse(e.newValue); paint(); }   // 卡片的比對基準也要跟著換
+    if(e.key==='tenox_typed'&&e.newValue) TYPED=JSON.parse(e.newValue);
+    if(e.key==='tenox_base'&&e.newValue) BASE=JSON.parse(e.newValue);
+  }catch(x){} });
+addEventListener('online',()=>{ if(P&&!BULK) pull(); });
+document.addEventListener('visibilitychange',()=>{ if(P&&!document.hidden&&!BULK) pull(); });
 const note=t=>$('#sync').textContent=t;
 
 /* ── 啟動 ── */
 function start(){
   $('#gate').classList.add('hide'); $('#app').classList.remove('hide');
-  API=(window.__API__||''); STATE=JSON.parse(localStorage.getItem('tenox_state')||'{}');
+  API=(window.__API__||''); STATE=loadState(localStorage.getItem('tenox_state'));
   try{ PEND=new Set(JSON.parse(localStorage.getItem('tenox_pend')||'[]')); }catch(e){ PEND=new Set(); }
+  try{ CLOUD=JSON.parse(localStorage.getItem('tenox_cloud')||'{}')||{}; }catch(e){ CLOUD={}; }
+  try{ TYPED=JSON.parse(localStorage.getItem('tenox_typed')||'{}')||{}; }catch(e){ TYPED={}; }
+  try{ BASE=JSON.parse(localStorage.getItem('tenox_base')||'{}')||{}; }catch(e){ BASE={}; }
+  { const o=+localStorage.getItem('tenox_off'); if(isFinite(o)&&Math.abs(o)<366*86400000) OFFSET=o; }
   /* 開啟時先留一份快照（保留最近 5 份），任何覆蓋都還有回頭路 */
   try{
     if(Object.keys(STATE).length){
@@ -402,11 +530,11 @@ function start(){
     Object.keys(P.seed).forEach(k=>{ if(!(k in STATE)){ STATE[k]=P.seed[k]; add++; } });
     if(add){ save(); SEEDADD=add; }
   }
-  WHO=localStorage.getItem('tenox_who')||'';
+  WHO=cleanName(localStorage.getItem('tenox_who')||'');
   $('#who').value=WHO;
   const whoTick=()=>{ $('#whook').textContent=WHO?'✓ '+WHO:''; $('#who').classList.toggle('ok',!!WHO); };
   whoTick();
-  $('#who').oninput=e=>{WHO=e.target.value.trim();localStorage.setItem('tenox_who',WHO);whoTick();};
+  $('#who').oninput=e=>{WHO=cleanName(e.target.value);localStorage.setItem('tenox_who',WHO);whoTick();};
   const nsec=P.vols.reduce((n,v)=>n+v.chapters.reduce((m,c)=>m+c.sections.length,0),0);
   const nmat=P.vols.reduce((n,v)=>n+v.chapters.reduce((m,c)=>m+c.sections.reduce((k,s)=>k+s.m.length,0),0),0);
   const nch=(P.arch&&P.arch.vols&&P.arch.vols[0].parts)
@@ -443,7 +571,7 @@ function setView(name){
   VIEW=name;
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===name));
 }
-function render(){ const v=$('#view'); v.innerHTML='';
+function render(){ LATER=false; const v=$('#view'); v.innerHTML='';
   ({rev:vRev,todo:vTodo,arch:vArch,book:vBook,koan:vKoan,ppl:vPpl})[VIEW](v); }
 
 /* ── 架構審核 ──
@@ -505,29 +633,46 @@ function vRev(root){
   const tools=el('div','io');
   const bOnly=el('button',REVONLY?'pick':null,REVONLY?'只看未審（開）':'只看未審');
   bOnly.onclick=()=>{REVONLY=!REVONLY;render();};
-  const bAll=el('button',null,'本冊全部標通過');
-  bAll.onclick=()=>{
-    const n=v.parts.reduce((k,p)=>k+p.chapters.filter(c=>!R('ac'+v.n+'-'+c.num)).length,0);
-    if(!n) return alert('本冊已經審完了');
+  const bAll=el('button',null,BULK?'整冊處理中⋯':'本冊全部標通過');
+  if(BULK) bAll.disabled=true;
+  bAll.onclick=async()=>{
+    if(BULK) return;
+    /* 按下時就記住是哪一冊：讀雲端那幾秒點到別冊，也不會標錯冊 */
+    const vn=REVVOL, v=P.arch.vols.find(x=>x.n===vn); if(!v) return;
     if(needWho('ac')) return;
-    if(!confirm(`把本冊還沒審的 ${n} 章全部標成「通過」？`)) return;
-    /* 一章一章依序上傳，失敗的列出來可以再試（2026-12-31 改：原本 34 章同時送，後端排隊會失敗） */
+    BULK=true; render(); note('讀取雲端中⋯');
+    await pull();   // 先讀一次雲端，別人剛裁示的章才會跳過
     const ids=[]; v.parts.forEach(p=>p.chapters.forEach(c=>{
       const id='ac'+v.n+'-'+c.num; if(!R(id)) ids.push(id); }));
+    const vname=`第${CN[v.n-1]}冊「${v.name}」`;
+    if(!ids.length){ BULK=false; render(); return alert(vname+'已經審完了'); }
+    if(!confirm(`把${vname}還沒審的 ${ids.length} 章全部標成「通過」？\n（已經有人裁示的章會跳過，不會改）`)){ BULK=false; render(); return; }
+    /* 一章一章依序上傳，失敗的列出來可以再試（2026-12-31 改：原本 34 章同時送，後端排隊會失敗）。
+       已經有裁示的章（本機或雲端）跳過；後端回「別人已裁示」的也算跳過；結束時講清楚。 */
+    const who0=WHO;   // 開始時的署名固定下來：途中名字欄被清空也不會每章跳提醒
+    const own=new Map();   // 這次整冊自己寫的那幾筆（再試一次時不算「已有人裁示」）
     const run=async list=>{
-      const bad=[]; let i=0;
+      BULK=true; render(); const bad=[], skip=[]; let i=0;
       for(const id of list){ i++; note(`上傳中 ${i}／${list.length}⋯`);
+        if(R(id) && own.get(id)!==STATE[id].at){ skip.push(id); continue; }   // 途中已有人裁示，跳過
         const d=DRAFT[id]||{};
         const r=Object.assign({},STATE[id]&&STATE[id].v!=='x'?STATE[id]:{},
           d.t!=null?{t:d.t}:{}, d.mv!=null?{mv:d.mv}:{}, d.note!=null?{note:d.note}:{},
-          {v:'ok',who:WHO,at:new Date().toISOString()});
-        if(!(await push(id,r,true))) bad.push(id); }
-      render();
-      if(!bad.length){ note(`已上傳雲端 ${list.length} 章`); return; }
-      note(`有 ${bad.length} 章還沒上傳成功`);
-      if(confirm(`有 ${bad.length} 章還沒上傳成功（已存這台電腦）。\n要再試一次嗎？`)) run(bad);
+          {v:'ok',who:who0,at:nowISO()});
+        own.set(id,r.at);
+        const ok=await push(id,r,true,{bulk:true});
+        if(ok==='conflict') skip.push(id); else if(!ok) bad.push(id); }
+      BULK=false; render();
+      const up=list.length-bad.length-skip.length;
+      const msg=`${vname}：已上傳雲端 ${up} 章`+(skip.length?`，跳過 ${skip.length} 章（已有人裁示）`:'')+(bad.length?`，${bad.length} 章還沒上傳成功`:'');
+      note(msg);
+      if(skip.length) alert(`${vname}：已上傳雲端 ${up} 章。\n下面 ${skip.length} 章已經有人裁示過，所以跳過沒改：\n`+skip.map(nm).join('\n'));
+      if(bad.length){
+        if(confirm(`有 ${bad.length} 章還沒上傳成功（已存這台電腦）。\n要再試一次嗎？`)) return run(bad); }
+      await pull();   // 整冊期間暫停的自動重讀，結束後補讀一次
+      if($('#sync').textContent==='已同步') note(msg);   // 讀完沒別的事要講，就留著整冊的結果
     };
-    render(); run(ids);
+    run(ids);
   };
   tools.appendChild(bOnly); tools.appendChild(bAll);
   head.appendChild(tools); body.appendChild(head);
@@ -550,28 +695,28 @@ function vDz(body){
     `<h3 style="margin:0">先決定的 ${DZ.length} 件事</h3>`+
     `<p class="sub">這幾件會牽動好幾章放在哪一冊。按一個選項就存到雲端；要補充就寫在理由欄再按「存理由」。</p>`));
   DZ.forEach((q,i)=>{
-    const rec=R(q.id);
+    const rec=R(q.id), seen={base:CLOUD[q.id]||''};   // 畫面是根據這個雲端時間畫的
     const d=el('div','revch'+(rec?' done v-'+(rec.v==='hold'?'hold':'ok'):''));
     d.appendChild(el('div','dzq',`${i+1}．${esc(q.q)}`));
     if(q.why) d.appendChild(el('div','dzwhy','※ '+esc(q.why)));
     const opts=el('div','opts');
     q.opts.concat([['hold','待議']]).forEach(([k,lab])=>{
       const b=el('button',rec&&rec.v===k?'pick':null,lab);
-      b.onclick=()=>push(q.id,{v:k,note:nt.value.trim(),who:WHO,at:new Date().toISOString()});
+      b.onclick=()=>push(q.id,{v:k,note:nt.value.trim(),who:WHO,at:nowISO()},false,seen);
       opts.appendChild(b);
     });
     if(rec){ const bx=el('button','ghost','取消這件的裁示');
       bx.onclick=()=>{ if(confirm('取消這一件的裁示？\n（雲端也會一起取消）'))
-        push(q.id,{v:'x',who:WHO,at:new Date().toISOString()}); };
+        push(q.id,{v:'x',who:WHO,at:nowISO()},false,seen); };
       opts.appendChild(bx); }
     d.appendChild(opts);
     const box=el('div','revmore');
-    const nt=el('textarea'); nt.placeholder='理由或補充（可不寫）';
+    const nt=el('textarea'); nt.maxLength=20000; nt.placeholder='理由或補充（可不寫）';
     nt.value=DRAFT[q.id]&&DRAFT[q.id].note!=null?DRAFT[q.id].note:((rec&&rec.note)||'');
     nt.oninput=()=>{ (DRAFT[q.id]=DRAFT[q.id]||{}).note=nt.value; };
     const sv=el('button',null,'存理由');
     sv.onclick=()=>{ if(!rec){ alert('請先按上面一個選項，再存理由。'); return; }
-      push(q.id,Object.assign({},rec,{note:nt.value.trim(),who:WHO,at:new Date().toISOString()})); };
+      push(q.id,Object.assign({},rec,{note:nt.value.trim(),who:WHO,at:nowISO()}),false,seen); };
     box.appendChild(nt); box.appendChild(sv); d.appendChild(box);
     if(rec&&rec.note) d.appendChild(el('div','meta','理由：'+esc(rec.note)));
     if(rec&&rec.who) d.appendChild(el('div','meta',`${esc(rec.who)}　${esc(fmtAt(rec.at))}`));
@@ -580,7 +725,7 @@ function vDz(body){
 }
 
 function revCard(v,c){
-  const id='ac'+v.n+'-'+c.num, rec=R(id);
+  const id='ac'+v.n+'-'+c.num, rec=R(id), seen={base:CLOUD[id]||''};   // 畫面是根據這個雲端時間畫的
   const d=el('div','revch'+(rec?' done v-'+rec.v:''));
   const title=rec&&rec.t?rec.t:c.title;
   d.appendChild(el('div','revhd',
@@ -623,7 +768,7 @@ function revCard(v,c){
     const b=el('button',rec&&rec.v===k?'pick':null,RV[k]);
     /* 先打了新標題／理由再按通過：一起存，不能讓輸入的字不見 */
     b.onclick=()=>push(id,Object.assign({},rec,{v:k,t:ti.value.trim(),mv:mv.value?+mv.value:0,
-      note:nt.value.trim(),who:WHO,at:new Date().toISOString()}));
+      note:nt.value.trim(),who:WHO,at:nowISO()}),false,seen);
     opts.appendChild(b);
   });
   const more=el('button','ghost','改標題／搬冊／註記');
@@ -632,23 +777,24 @@ function revCard(v,c){
   opts.appendChild(more);
   if(rec){ const bx=el('button','ghost','取消這章的裁示');
     bx.onclick=()=>{ if(confirm('取消這一章的裁示？\n（雲端也會一起取消）'))
-      push(id,{v:'x',who:WHO,at:new Date().toISOString()}); };
+      push(id,{v:'x',who:WHO,at:nowISO()},false,seen); };
     opts.appendChild(bx); }
   d.appendChild(opts);
 
-  const ti=el('input'); ti.placeholder='改成新的章標題（留空＝不改）';
+  const ti=el('input'); ti.maxLength=200; ti.placeholder='改成新的章標題（留空＝不改）';
   const dr=DRAFT[id]||{};
   ti.value=dr.t!=null?dr.t:((rec&&rec.t)||''); ti.className='ti';
   const mv=el('select'), mvv=dr.mv!=null?dr.mv:((rec&&rec.mv)||0);
   mv.innerHTML='<option value="">不搬冊</option>'+CN.map((x,i)=>
     `<option value="${i+1}" ${mvv==i+1?'selected':''}>移到第${x}冊</option>`).join('');
-  const nt=el('textarea'); nt.placeholder='為什麼（給其他人看的理由）';
+  const nt=el('textarea'); nt.maxLength=20000; nt.placeholder='為什麼（給其他人看的理由）';
   nt.value=dr.note!=null?dr.note:((rec&&rec.note)||'');
-  const keep=()=>{ DRAFT[id]={t:ti.value,mv:mv.value?+mv.value:0,note:nt.value}; };
-  ti.oninput=keep; mv.onchange=keep; nt.oninput=keep;
+  /* 只記使用者真的動過的欄位，沒動的欄位照雲端，不會拿舊畫面的空白去蓋別人的 */
+  const keep=f=>()=>{ const x=DRAFT[id]=DRAFT[id]||{}; x[f]=f==='t'?ti.value:f==='mv'?(mv.value?+mv.value:0):nt.value; };
+  ti.oninput=keep('t'); mv.onchange=keep('mv'); nt.oninput=keep('note');
   const sv=el('button',null,'存這一章');
   sv.onclick=()=>push(id,{v:(rec&&rec.v)||'bad', t:ti.value.trim(),
-    mv:mv.value?+mv.value:0, note:nt.value.trim(), who:WHO, at:new Date().toISOString()});
+    mv:mv.value?+mv.value:0, note:nt.value.trim(), who:WHO, at:nowISO()},false,seen);
   box.appendChild(ti); box.appendChild(mv); box.appendChild(nt); box.appendChild(sv);
   d.appendChild(box);
 
@@ -836,7 +982,7 @@ function vTodo(root){
     const o=el('div','opts');
     (d.opts||[]).forEach(t=>{
       const b=el('button',(cur&&cur.v===t?'pick ':'')+(d.rec===t?'rec':''),esc(t));
-      b.onclick=()=>push(d.id,{v:t,note:(cur&&cur.note)||'',who:WHO||'未具名',at:new Date().toISOString()});
+      b.onclick=()=>push(d.id,{v:t,note:(cur&&cur.note)||'',who:WHO||'未具名',at:nowISO()});
       o.appendChild(b);
     });
     if(cur){const ub=el('button',null,'取消決定');ub.style.opacity='.6';
@@ -847,7 +993,7 @@ function vTodo(root){
       o.appendChild(ub);}
     c.appendChild(o);
     const ta=el('textarea'); ta.placeholder='註記（選填）'; ta.value=(cur&&cur.note)||'';
-    ta.onchange=()=>push(d.id,{v:(cur&&cur.v)||'',note:ta.value,who:WHO||'未具名',at:new Date().toISOString()});
+    ta.onchange=()=>push(d.id,{v:(cur&&cur.v)||'',note:ta.value,who:WHO||'未具名',at:nowISO()});
     c.appendChild(ta);
     if(cur) c.appendChild(el('div','meta',
       `${esc(cur.who||'')}　${new Date(cur.at).toLocaleString('zh-TW')}`));
@@ -908,7 +1054,7 @@ function vBook(root){
     });
     if(v.unplaced&&v.unplaced.length){
       body.appendChild(el('h3',null,'本冊未掛上的素材'));
-      body.appendChild(el('div','card','<table><tr><th>素材</th><th>出處</th><th>為什麼</th><th>建議移到</th></tr>'+
+      body.appendChild(el('div','card','<table><tr><th>素材</th><th>出處</th><th class="w">為什麼</th><th>建議移到</th></tr>'+
         v.unplaced.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.src||'')}</td><td>${esc(x.why||'')}</td>`+
         `<td>${x.suggestVol?('第'+CN[x.suggestVol-1]+'冊'):'不必移'}</td></tr>`).join('')+'</table>'));
     }
@@ -934,7 +1080,7 @@ function vKoan(root){
   let rows=L.rows;
   if(F.q) rows=rows.filter(r=>(r.koan+(r.ladderNote||'')).includes(F.q.trim()));
   const t=el('div','card');
-  t.innerHTML='<table><tr><th>公案</th><th>出現在</th><th>完整敘述權</th><th>來源</th><th>各階分別用它講什麼</th></tr>'+
+  t.innerHTML='<table><tr><th>公案</th><th>出現在</th><th>完整敘述權</th><th>來源</th><th class="w">各階分別用它講什麼</th></tr>'+
     rows.map(r=>{
       const warn=r.status==='兩線不一致·需主編定';
       return `<tr><td>${warn?'⚠️ ':''}${esc(r.koan)}</td>`+
@@ -972,7 +1118,7 @@ function vPpl(root){
   if(F.q) list=list.filter(x=>(x.title+(x.src||'')).includes(F.q.trim()));
   const t=el('div','card');
   t.innerHTML=`<p class="sub">${list.length} 則</p><table>`+
-    '<tr><th>冊</th><th>判定</th><th>類別</th><th>事例</th><th>出處</th><th>排除後改用什麼承擔</th></tr>'+
+    '<tr><th>冊</th><th>判定</th><th>類別</th><th class="w">事例</th><th>出處</th><th class="w">排除後改用什麼承擔</th></tr>'+
     list.map(x=>`<tr><td>${CN[x.vol-1]}</td><td>${esc(x.verdict)}</td><td class="sub">${esc(x.cat)}</td>`+
       `<td>${esc(x.title)}</td><td class="sub">${esc(x.src||'')}</td>`+
       `<td class="use">${esc(x.replacement==='不需替代'?'':(x.replacement||''))}</td></tr>`).join('')+'</table>';

@@ -62,7 +62,7 @@ function doPost(e) {
     return deny_();
   }
 
-  if (!tokenOk_(body.token)) return deny_();
+  if (!body || typeof body !== 'object' || !tokenOk_(body.token)) return deny_();
 
   // 不要把 token 往下傳給你原本的處理函式
   delete body.token;
@@ -127,7 +127,26 @@ function doGet_(e) {
       data[r[0]] = { v: r[1], note: untxt_(r[2]), who: untxt_(r[3]), at: r[4], t: untxt_(r[5]), mv: Number(r[6]) || 0 };
     });
   }
-  return out_({ ok: true, data: data, count: Object.keys(data).length });
+  return out_({ ok: true, data: data, count: Object.keys(data).length, now: Date.now() });
+}
+
+/** 後端驗欄位：不合格式一律不寫 */
+// ac＝架構審核、dz＝先決定的事、其餘（p1-20、k29、f0、g32…）是舊 212 項裁示的編號，畫面已藏起來但資料保留
+const ID_RE = /^(ac([1-9]|10)-([1-9]\d?)|dz([1-9]|10)|p([1-9]|10)-\d{1,3}|[tgakf]\d{1,3})$/;
+function clean_(x, max) { return String(x == null ? '' : x).replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim().slice(0, max); }
+function check_(b) {
+  if (typeof b.id !== 'string' || !ID_RE.test(b.id)) return 'bad id';
+  if (b.action === 'del') return '';
+  const v = String(b.v || '');
+  if (/^ac/.test(b.id) && ['ok', 'bad', 'hold', 'x'].indexOf(v) < 0) return 'bad v';
+  if (/^dz/.test(b.id) && !/^(yes|no|v([1-9]|10)|hold|x)$/.test(v)) return 'bad v';
+  if (v.length > 200 || /^[=+\-@]/.test(v)) return 'bad v';
+  if (b.at && (typeof b.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(b.at) || !ms_(b.at))) return 'bad at';
+  if (b.mv && !(Number.isInteger(Number(b.mv)) && b.mv >= 1 && b.mv <= 10)) return 'bad mv';
+  if (String(b.note || '').length > 20000 || String(b.t || '').length > 200) return 'too long';
+  b.who = clean_(b.who, 30);
+  if (/^(ac|dz)/.test(b.id) && !b.who) return 'no name';
+  return '';
 }
 
 function doPost_(e) {
@@ -135,29 +154,46 @@ function doPost_(e) {
     const b = JSON.parse(e.postData.contents);
     if (!b.id || (b.action !== 'set' && b.action !== 'del'))
       return out_({ ok: false, err: 'bad request' });
+    const why = check_(b);
+    if (why) return out_({ ok: false, err: why });
+    const now = Date.now();
+    if (b.at && ms_(b.at) > now + 120000) b.at = new Date(now).toISOString();   // 未來時間改用伺服器時間
+    if (b.action === 'set' && !b.at) b.at = new Date(now).toISOString();
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
       const sh = sheet_();
       const n = sh.getLastRow();
-      const rec = [b.id, b.v || '', txt_(b.note), txt_(b.who) || '未具名', b.at || new Date().toISOString(),
+      const rec = [b.id, b.v || '', txt_(b.note), txt_(b.who) || '未具名', b.at,
                    txt_(b.t), Number(b.mv) || ''];
-      let row = 0, oldAt = 0;
+      let row = 0, oldAt = 0, oldV = '', oldWho = '', old = null;
       if (n > 1) {
-        const ids = sh.getRange(2, 1, n - 1, 5).getValues();
-        for (let i = 0; i < ids.length; i++) if (ids[i][0] === b.id) { row = i + 2; oldAt = ms_(ids[i][4]); break; }
+        const ids = sh.getRange(2, 1, n - 1, HEAD.length).getValues();
+        // 名字比對前兩邊都去掉零寬字元、前後空白（b.who 在 check_ 已清過）
+        for (let i = 0; i < ids.length; i++) if (ids[i][0] === b.id) { row = i + 2; old = ids[i]; oldAt = ms_(old[4]); oldV = old[1]; oldWho = clean_(untxt_(old[3]), 30); break; }
       }
+      // 擋下時把雲端現在那一筆一起回給前端：就算讀取（list）壞了，前端也知道現在是誰的裁示，再按一次就寫得進
+      const cur = function () {
+        return old ? { v: old[1], note: untxt_(old[2]), who: untxt_(old[3]), at: ms_(old[4]) ? new Date(ms_(old[4])).toISOString() : '',
+                       t: untxt_(old[5]), mv: Number(old[6]) || 0 } : null;
+      };
       if (b.action === 'del') { if (row) sh.deleteRow(row); }
       else {
         // 比雲端現有的還舊的裁示不寫（例如另一台離線時按的、晚到的請求），回 stale 讓前端重新讀取
-        if (row && oldAt && ms_(rec[4]) && ms_(rec[4]) < oldAt) return out_({ ok: true, stale: true });
+        if (oldAt > now + 120000) oldAt = 0;   // 以前寫進去的未來時間不算數
+        // 整冊通過：別人已裁示的不覆蓋
+        if (b.bulk && row && oldV && oldV !== 'x') return out_({ ok: true, conflict: true, cur: cur(), now: now });
+        // 別人在我看到之後改過（b.base＝我畫面上那筆的時間）：先不寫，請我看過再按
+        if (row && oldAt && b.base !== undefined && oldWho !== b.who && oldAt > ms_(b.base)) return out_({ ok: true, conflict: true, cur: cur(), now: now });
+        if (row && oldAt && ms_(rec[4]) && ms_(rec[4]) < oldAt) return out_({ ok: true, stale: true, cur: cur(), now: now });
         const r = row || n + 1;
         TEXTCOLS.forEach(function (c) { sh.getRange(r, c).setNumberFormat('@'); });
         sh.getRange(r, 1, 1, HEAD.length).setValues([rec]);
       }
       SpreadsheetApp.flush();   // 放鎖之前確定寫進去，下一個請求才讀得到
     } finally { lock.releaseLock(); }
-    return out_({ ok: true });
+    // 回傳實際存進去的時間（未來時間會被改成伺服器時間），前端拿它當「雲端確認過的時間」
+    return out_({ ok: true, at: b.action === 'del' ? '' : b.at, now: Date.now() });   // 伺服器時間，前端拿來校正時鐘
   } catch (err) {
     return out_({ ok: false, err: String(err) });
   }
